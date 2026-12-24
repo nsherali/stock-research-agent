@@ -8,6 +8,7 @@ import datetime as dt
 import io
 import re
 import time
+import zipfile
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import pandas as pd
@@ -19,6 +20,7 @@ import stock_agent as agent
 BENCHMARK, OUTLOOK_YEAR, MIN_COVERAGE = "VOO", 2027, 0.75
 MAX_TICKERS, KEEP_HOURS, WORKERS = 150, 6, 3
 EXAMPLE = "AAPL, NVDA, JPM, V, MRK, VOO, SCHD"
+MAX_UNZIPPED, MAX_ROWS, MAX_COLS = 30_000_000, 2000, 50  # limits for uploaded files
 VALID = re.compile(r"[A-Z0-9][A-Z0-9.\-]{0,9}")
 GROUPS = list(dict.fromkeys(c[2] for c in agent.COLS))
 SKIP = {"change", "m_star", "m_zacks", "m_tip", "m_fool"}  # these only make sense in the workbook
@@ -41,11 +43,14 @@ def read_upload(file):
     """Tickers from the Input sheet (or the first one): the column headed 'Ticker', or the first column if there is none."""
     data = file.getvalue()
     if file.name.lower().endswith(".csv"):
-        rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig", errors="replace"))))
+        rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig", errors="replace"))))[:MAX_ROWS]
     else:
+        # An .xlsx is a zip file; a small one can unpack to an enormous size.
+        if sum(f.file_size for f in zipfile.ZipFile(io.BytesIO(data)).infolist()) > MAX_UNZIPPED:
+            raise ValueError("file is too large")
         wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
         sheet = wb["Input"] if "Input" in wb.sheetnames else wb.worksheets[0]
-        rows = [list(r) for r in sheet.iter_rows(values_only=True)]
+        rows = [list(r) for r in sheet.iter_rows(max_row=MAX_ROWS, max_col=MAX_COLS, values_only=True)]
     clean = [[str(v).strip() if v is not None else "" for v in r] for r in rows]
     col, active, start = 0, None, 0
     for n, r in enumerate(clean):
